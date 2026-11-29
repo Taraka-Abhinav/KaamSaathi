@@ -1,0 +1,11 @@
+.git
+.github
+.env*
+dist
+node_modules
+playwright-report
+submission
+supabase
+test-results
+tests
+*.log
