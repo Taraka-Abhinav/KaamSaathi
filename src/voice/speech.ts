@@ -247,6 +247,7 @@ interface SpeakOptions {
   onStart?: () => void
   onEnd?: () => void
   onError?: () => void
+  onFallback?: () => void
 }
 
 let pendingPlayback: (() => void) | undefined
@@ -281,7 +282,7 @@ export function speak(text: string, locale: Locale, options: SpeakOptions = {}) 
   pendingPlayback = options.onEnd
   const synthesis = 'speechSynthesis' in window ? window.speechSynthesis : undefined
   const deviceVoice = options.voice?.startsWith('device:')
-  const browserSpeak = (waitForVoices = true) => {
+  const browserSpeak = (waitForVoices = true, fallback = false) => {
     if (version !== playbackVersion) return
     if (!synthesis) return done(true)
     const installed = synthesis.getVoices()
@@ -289,7 +290,7 @@ export function speak(text: string, locale: Locale, options: SpeakOptions = {}) 
       const tryAgain = () => {
         removeVoiceListener?.()
         removeVoiceListener = undefined
-        browserSpeak(false)
+        browserSpeak(false, fallback)
       }
       const timer = window.setTimeout(tryAgain, 800)
       synthesis.addEventListener('voiceschanged', tryAgain, { once: true })
@@ -308,7 +309,11 @@ export function speak(text: string, locale: Locale, options: SpeakOptions = {}) 
     utterance.lang = voice.lang
     utterance.rate = 0.94
     if (!selected) utterance.pitch = 1.05
-    utterance.onstart = () => version === playbackVersion && options.onStart?.()
+    utterance.onstart = () => {
+      if (version !== playbackVersion) return
+      if (fallback) options.onFallback?.()
+      options.onStart?.()
+    }
     utterance.onend = () => done()
     utterance.onerror = () => done(true)
     synthesis.speak(utterance)
@@ -317,18 +322,24 @@ export function speak(text: string, locale: Locale, options: SpeakOptions = {}) 
     browserSpeak()
     return
   }
+  const useFallback = () => browserSpeak(true, true)
   void options.edge({ action: 'speak', text: text.slice(0, 1200), language: locale, consent: true, style: options.voice === 'deeper' ? 'deeper' : 'warm' })
     .then(value => {
       if (version !== playbackVersion) return
       const result = object(value)
       if (!result || typeof result.audioBase64 !== 'string' || typeof result.mimeType !== 'string'
-        || !/^audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|mp4)$/.test(result.mimeType)) return browserSpeak()
+        || !/^audio\/(?:mpeg|mp3|wav|x-wav|ogg|webm|mp4)$/.test(result.mimeType)) return useFallback()
       const audio = new Audio(`data:${result.mimeType};base64,${result.audioBase64}`)
       playing = audio
       audio.onplaying = () => version === playbackVersion && options.onStart?.()
-      audio.onended = () => done()
-      audio.onerror = () => done(true)
-      return audio.play().catch(() => browserSpeak())
+      audio.onended = () => { if (playing === audio) playing = null; done() }
+      const fallbackAudio = () => {
+        if (playing !== audio) return
+        playing = null
+        useFallback()
+      }
+      audio.onerror = fallbackAudio
+      return audio.play().catch(fallbackAudio)
     })
-    .catch(() => browserSpeak())
+    .catch(useFallback)
 }
